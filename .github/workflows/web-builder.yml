@@ -20,8 +20,21 @@ jobs:
           rustup default stable
       - name: Tools
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zip
-      - name: Build LLVM for the browser (the long part, 1-2 hours)
-        run: JOBS=$(nproc) kit/build-llvm.sh "$RUNNER_TEMP/llvm" wasi-fast
+      - name: Reuse LLVM from an earlier run, if there is one
+        id: llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/llvm/llvm-wasi*
+          key: llvm-wasi-${{ hashFiles('kit/build-llvm.sh') }}
+      - name: Build LLVM for the browser (the long part, 1-2 hours, only the first time)
+        if: steps.llvm.outputs.cache-hit != 'true'
+        run: JOBS=$(nproc) bash kit/build-llvm.sh "$RUNNER_TEMP/llvm" wasi-fast
+      - name: Save LLVM for the next run
+        if: steps.llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/llvm/llvm-wasi*
+          key: llvm-wasi-${{ hashFiles('kit/build-llvm.sh') }}
       - name: Engine from the release kit
         run: |
           VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -39,7 +52,7 @@ jobs:
           LLVM=$(dirname "$(dirname "$(find "$RUNNER_TEMP/llvm" -path '*/bin/llvm.wasm' | head -1)")")
           git config user.email ci@example.com && git config user.name ci
           git commit -qam "web: 1 compile at a time on 4 GB" || true
-          web/build.sh site "$LLVM" engine
+          bash web/build.sh site "$LLVM" engine
       - uses: actions/upload-pages-artifact@v3
         with: { path: site }
   deploy:
