@@ -1,0 +1,51 @@
+# Builds the Pocket Native web builder (LLVM for the browser, the recompiler as
+# WASM) and puts it on GitHub Pages. Run it once from the Actions tab.
+# On 4 GB of RAM or less the page builds 1 file at a time.
+name: Web builder
+on: workflow_dispatch
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: { group: pages, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust with the WASI target
+        run: |
+          rustup toolchain install stable --profile minimal -t wasm32-wasip1
+          rustup default stable
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zip
+      - name: Build LLVM for the browser (the long part, 1-2 hours)
+        run: JOBS=$(nproc) kit/build-llvm.sh "$RUNNER_TEMP/llvm" wasi-fast
+      - name: Engine from the release kit
+        run: |
+          VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          curl -fSL -o kit.zip "https://github.com/${{ github.repository_owner }}/pocket-native/releases/latest/download/pocket-native-kit-$VER.zip" \
+            || curl -fSL -o kit.zip "https://github.com/whovian64/pocket-native/releases/download/v$VER/pocket-native-kit-$VER.zip"
+          unzip -q kit.zip -d kit-unzipped
+          mkdir engine
+          cp kit-unzipped/*/bin/aarch64/pocket-native kit-unzipped/*/bin/aarch64/THIRD_PARTY_LICENSES.txt engine/
+      - name: Limit compiles to 1 at a time on 4 GB or less
+        run: |
+          sed -i 's|const jobs = Math.max(1, Math.min(cores, Math.floor(memory / 1.5)));|const jobs = memory <= 4 ? 1 : Math.max(1, Math.min(cores, Math.floor(memory / 1.5)));|' web/app.js
+          grep -q 'memory <= 4' web/app.js
+      - name: Assemble the site
+        run: |
+          LLVM=$(dirname "$(dirname "$(find "$RUNNER_TEMP/llvm" -path '*/bin/llvm.wasm' | head -1)")")
+          git config user.email ci@example.com && git config user.name ci
+          git commit -qam "web: 1 compile at a time on 4 GB" || true
+          web/build.sh site "$LLVM" engine
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "${{ steps.d.outputs.page_url }}" }
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4
